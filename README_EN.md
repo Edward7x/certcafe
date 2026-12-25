@@ -49,6 +49,8 @@ CertCafe is an elegant and powerful SSL certificate management tool built on [ac
 - ✅ **Certificate renewal** — Renews individual certificates or all certificates at once.
 - ✅ **Certificate inspection** — Lists certificates and displays detailed certificate information.
 - ✅ **Current configuration overview** — Displays environment variables and masked DNS credential status.
+- ✅ **Graceful Nginx reloads** — Tests the configuration before reloading after installation and renewal.
+- ✅ **Local HTTPS checks** — Compares certificate fingerprints from acme.sh and local port 443.
 - ✅ **Smart renewal management** — Provides both global and per-domain renewal controls.
 - ✅ **Expiry monitoring and alerts** — Supports Telegram and SMTP notifications.
 
@@ -86,10 +88,10 @@ CertCafe is an elegant and powerful SSL certificate management tool built on [ac
 
 ```bash
 # GitHub
-curl -fsSL -o certcafe.sh https://raw.githubusercontent.com/Edward7x/certcafe/master/certcafe.sh
+curl -fsSL -o certcafe.sh https://raw.githubusercontent.com/Edward7x/certcafe/main/certcafe.sh
 
 # Gitee (recommended for networks in mainland China)
-curl -O https://gitee.com/edward7x/certcafe/raw/master/certcafe.sh
+# curl -fsSL -o certcafe.sh https://gitee.com/edward7x/certcafe/raw/master/certcafe.sh
 
 # Make the script executable
 chmod +x certcafe.sh
@@ -175,7 +177,11 @@ By default, CertCafe enables acme.sh's global cron renewal task. Disabling renew
 
 #### Step 7: Install the Certificate
 
-CertCafe issues the certificate and can install it into a directory of your choice.
+After issuance, choose an installation directory. CertCafe installs the selected RSA or ECC certificate and passes `--ecc` automatically for ECC.
+
+When running as root with an active local Nginx service managed by systemd, press Enter to enable graceful reloads. acme.sh saves the command and runs `nginx -t` after installation and each renewal. It runs `systemctl reload nginx` only if the configuration test passes.
+
+Installing files only may clear an existing reload command. Arrange a separate reload or answer `N` at the files-only confirmation prompt to preserve your current deployment settings.
 
 ### 2. Manually Renew Certificates
 
@@ -215,8 +221,13 @@ CertCafe issues the certificate and can install it into a directory of your choi
 2. Review each certificate's:
    - Expiry date
    - Remaining days
-   - Renewal status
+   - Renewal task configuration, ignoring commented-out cron entries
+   - Expiry and fingerprint comparison for the certificate served on local port 443
    - Summary statistics
+
+Option `3` lists local acme.sh records. Option `7` also uses `timeout` and OpenSSL to connect to `127.0.0.1:443` with the primary domain as SNI and compare SHA-256 leaf certificate fingerprints. **A configured task only confirms that renewal settings were detected.** Check the task result and the certificate visitors receive separately.
+
+This check runs when you open the report. Option `10` uses local certificate files for expiry alerts. For CDNs, reverse proxies, containers, or dual RSA/ECC deployments, verify the public endpoint and the corresponding certificate separately.
 
 ### 8. Auto-Renewal Management
 
@@ -400,6 +411,26 @@ chmod +x certcafe.sh
 - ✅ Sufficient disk space is available.
 - ✅ SELinux or AppArmor is not blocking the operation.
 
+### Why does the website still serve an old certificate after renewal?
+
+Compare certificates with option `7`. If the local file has changed but port 443 still serves the old certificate, check that Nginx points `ssl_certificate` and `ssl_certificate_key` to the installed files and that the service has reloaded.
+
+**Upgrading CertCafe leaves existing reload commands unchanged.** If the previous command only printed a message, reinstall the existing certificate and save a reload command without forcing renewal.
+
+This example assumes root manages both acme.sh and a systemd Nginx service. Back up the current configuration and files, then substitute the primary domain and actual paths. The command overwrites the target files and replaces the reload command. For ECC, add `--ecc` after `--install-cert`.
+
+```bash
+domain=example.com
+dir="/etc/ssl/$domain"
+~/.acme.sh/acme.sh --install-cert -d "$domain" \
+  --cert-file "$dir/cert.pem" \
+  --key-file "$dir/key.pem" \
+  --fullchain-file "$dir/fullchain.pem" \
+  --reloadcmd "$(command -v nginx) -t && $(command -v systemctl) reload nginx"
+```
+
+After the reload, run option `7` again and verify the hostname, certificate chain, and expiry from an external network.
+
 ### Q: Automatic renewal does not work
 
 **A:** Check that:
@@ -494,12 +525,7 @@ Make sure the API key has sufficient DNS-management permissions.
 
 ## Automatic Renewal
 
-CertCafe configures certificate renewal automatically:
-
-- 📅 Checks certificate validity automatically
-- 🔔 Begins renewal attempts 30 days before expiry
-- 📝 Records renewal logs
-- 🚨 Supports Telegram and SMTP expiry alerts
+acme.sh schedules renewal for each certificate. Use option `3` to check the scheduled time and option `10` to configure Telegram or SMTP expiry alerts.
 
 Automatic renewal relies on a global cron task installed by acme.sh. This task checks every certificate that has not been paused. It is enabled by default during issuance and can be disabled when prompted. You can later control the global task from **Auto-Renewal Management**, or enable and pause individual primary domains. If automatic configuration fails, install the cron task manually:
 

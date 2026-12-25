@@ -48,6 +48,8 @@ CertCafe 是一个优雅而强大的SSL证书管理工具，基于 acme.sh 构�
 - ✅ **证书信息查看** - 查看证书详情和列表
 - ✅ **查看当前配置** - 查看当前环境变量与 DNS 凭据状态（脱敏）
 - ✅ **智能续期管理**
+- ✅ **Nginx 平滑重载**，安装和续期后先检查配置，再重载服务
+- ✅ **本机 HTTPS 检查**，对比 acme.sh 与本机 443 端口的证书指纹
 
 ### 国际风味 (支持的DNS提供商)
 - ☁️ Cloudflare
@@ -79,10 +81,10 @@ CertCafe 是一个优雅而强大的SSL证书管理工具，基于 acme.sh 构�
 1. **下载脚本**
 ```bash
 # GitHub
-curl -fsSL -o certcafe.sh https://raw.githubusercontent.com/Edward7x/certcafe/master/certcafe.sh
+curl -fsSL -o certcafe.sh https://raw.githubusercontent.com/Edward7x/certcafe/main/certcafe.sh
 
 # Gitee（国内网络推荐）
-curl -O https://gitee.com/edward7x/certcafe/raw/master/certcafe.sh
+# curl -fsSL -o certcafe.sh https://gitee.com/edward7x/certcafe/raw/master/certcafe.sh
 
 # 赋予执行权限
 chmod +x certcafe.sh
@@ -167,7 +169,11 @@ chmod +x certcafe.sh
 
 #### 步骤7: 自动安装
 
-脚本会自动签发证书，并可选择安装到指定目录。
+签发后可选择安装目录。CertCafe 按所选的 RSA 或 ECC 类型安装证书，选择 ECC 时自动传入 `--ecc`。
+
+以 root 运行且检测到本机 Nginx 正由 systemd 管理并运行时，按回车即可启用平滑重载。acme.sh 会保存重载命令，每次安装或续期后执行 `nginx -t`，检查通过才执行 `systemctl reload nginx`。
+
+选择「仅安装文件」可能清除已有的重载命令，需要自行安排服务重载。若要保留原有部署配置，请在确认仅安装文件时选择 `N`。
 
 ### 2. 手动更新证书
 
@@ -219,8 +225,13 @@ chmod +x certcafe.sh
 2. 查看所有证书的：
    - 过期时间
    - 剩余天数
-   - 续期状态
+   - 自动续期任务配置状态（忽略已注释的 cron 条目）
+   - 本机 443 证书的到期时间及指纹比对结果
    - 统计信息
+
+菜单 `3` 列出 acme.sh 本地记录。菜单 `7` 还会使用 `timeout` 和 OpenSSL，以主域名作为 SNI 连接 `127.0.0.1:443`，比较叶证书的 SHA-256 指纹。**「任务已配置」只说明检测到了续期配置。** 请另行确认任务执行结果和网站实际提供的证书。
+
+该检查仅在查看报告时执行。菜单 `10` 的到期告警读取本地证书。使用 CDN、反向代理、容器或 RSA/ECC 双证书时，请分别核对公网入口和对应证书。
 
 ### 8. 自动续期管理
 
@@ -402,6 +413,26 @@ chmod +x certcafe.sh
 - ✅ 磁盘空间是否充足
 - ✅ SELinux/AppArmor 配置
 
+### 续期成功后，网站为什么仍显示旧证书？
+
+先用菜单 `7` 对比证书。如果本地证书已更新，但本机 443 仍返回旧证书，请检查 Nginx 的 `ssl_certificate` 和 `ssl_certificate_key` 是否指向安装目录，并确认服务已重载。
+
+**升级脚本不会自动修改已有证书的重载命令。** 如果原命令只打印提示，可使用下面的命令重新安装已有证书并保存重载命令，无需强制续期。
+
+示例适用于由 root 管理 acme.sh 和 systemd Nginx 的主机。先核对并备份现有配置和文件，替换主域名和实际路径。命令会覆盖目标文件和原重载命令。ECC 证书请在 `--install-cert` 后加 `--ecc`。
+
+```bash
+domain=example.com
+dir="/etc/ssl/$domain"
+~/.acme.sh/acme.sh --install-cert -d "$domain" \
+  --cert-file "$dir/cert.pem" \
+  --key-file "$dir/key.pem" \
+  --fullchain-file "$dir/fullchain.pem" \
+  --reloadcmd "$(command -v nginx) -t && $(command -v systemctl) reload nginx"
+```
+
+重载后再次查看菜单 `7`，并从外部网络访问实际站点，确认域名、证书链和到期时间。
+
 ### Q: 自动续期不工作
 
 **A:** 检查：
@@ -498,11 +529,7 @@ nslookup example.com
 
 ## 自动续期
 
-CertCafe 自动配置证书续期：
-- 📅 自动检测证书有效期
-- 🔔 提前30天开始续期
-- 📝 续期日志记录
-- 🚨 支持 Telegram 和 SMTP 邮箱到期告警
+acme.sh 决定每张证书的续期时间。可通过菜单 `3` 查看预计续期时间，使用菜单 `10` 配置 Telegram 或 SMTP 邮箱到期告警。
 
 自动续期依赖 acme.sh 安装的一条全局 cron 任务，该任务统一检查全部未暂停的证书。签发流程默认开启，也可以在提示时选择关闭；之后可通过主菜单的「自动续期管理」控制全局任务，或单独启用/暂停指定主域名。若自动配置失败，可手动执行：
 

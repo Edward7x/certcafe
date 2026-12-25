@@ -448,6 +448,7 @@ detect_configured_dns_provider() {
 # acme.sh 使用一条全局 cron 任务续期全部证书，任务中不会逐个包含域名。
 is_auto_renew_enabled() {
     crontab -l 2>/dev/null \
+        | grep -v '^[[:space:]]*#' \
         | tr -d '"' \
         | grep -F "$ACME_INSTALL_DIR/acme.sh" \
         | grep -q -- "--cron"
@@ -896,21 +897,40 @@ auto_deploy() {
                 # 创建目录
                 sudo mkdir -p "$install_dir"
                 
-                # 安装证书
-                ./acme.sh --install-cert -d "$domain" \
-                    --cert-file "$install_dir/cert.pem" \
-                    --key-file "$install_dir/key.pem" \
-                    --fullchain-file "$install_dir/fullchain.pem" \
-                    --reloadcmd "echo '证书已安装到 $install_dir'"
-                
-                if [ $? -eq 0 ]; then
-                    print_color $MATCHA "证书已成功安装到 $install_dir"
-                    
-                    # 显示证书文件权限
-                    echo "证书文件权限："
-                    ls -la "$install_dir/" | grep -E "(cert.pem|key.pem|fullchain.pem)"
+                local reload_cmd="" reload_choice nginx_bin systemctl_bin
+                local -a key_args=()
+                [[ "$CERT_TYPE" == ECC ]] && key_args+=(--ecc)
+                nginx_bin=$(type -P nginx)
+                systemctl_bin=$(type -P systemctl)
+                if [[ $EUID == 0 && -x "$nginx_bin" && -x "$systemctl_bin" ]] &&
+                    "$systemctl_bin" is-active --quiet nginx; then
+                    read -r -p "安装和续期后检查配置并平滑重载本机 Nginx？[Y/n]: " reload_choice || return 1
+                    if [[ ${reload_choice:-y} =~ ^[Yy]$ ]]; then
+                        reload_cmd="'$nginx_bin' -t && '$systemctl_bin' reload nginx"
+                    fi
+                fi
+                if [[ -z "$reload_cmd" ]]; then
+                    print_color $LATTE "仅更新文件，服务需另行重载。已有重载命令可能被清除。"
+                    read -r -p "确认仅安装文件？[y/N]: " reload_choice
+                fi
+                if [[ -n "$reload_cmd" || $reload_choice =~ ^[Yy]$ ]]; then
+                    ./acme.sh --install-cert -d "$domain" "${key_args[@]}" \
+                        --cert-file "$install_dir/cert.pem" \
+                        --key-file "$install_dir/key.pem" \
+                        --fullchain-file "$install_dir/fullchain.pem" \
+                        --reloadcmd "$reload_cmd"
+
+                    if [ $? -eq 0 ]; then
+                        print_color $MATCHA "证书已成功安装到 $install_dir"
+
+                        # 显示证书文件权限
+                        echo "证书文件权限："
+                        ls -la "$install_dir/" | grep -E "(cert.pem|key.pem|fullchain.pem)"
+                    else
+                        print_color $ESPRESSO "证书安装或服务重载失败，请检查文件和服务日志"
+                    fi
                 else
-                    print_color $ESPRESSO "证书安装失败"
+                    echo "已跳过安装，保留现有部署配置"
                 fi
             fi
             
@@ -1007,7 +1027,7 @@ list_certificates() {
     print_color $BROWN "已安装的证书列表："
     echo "======================================"
     
-    # 使用acme.sh内置命令列出证书
+    echo "以下为 acme.sh 本地记录。请用菜单 7 对比本机 443 实际证书。"
     ./acme.sh --list
     
     echo ""
@@ -1574,6 +1594,29 @@ manage_expiry_monitor() {
     esac
 }
 # 证书状态检查
+# 只连接本机，按主域名发送 SNI。代理、容器或双证书部署需另查公网。
+check_local_tls() {
+    local host=$1 file=$2 leaf disk served expiry
+    [[ -f "$file" ]] || return 0
+    disk=$(openssl x509 -in "$file" -noout -fingerprint -sha256 2>/dev/null) || return 0
+    leaf=$(timeout 4 openssl s_client -connect 127.0.0.1:443 -servername "$host" </dev/null 2>/dev/null |
+        openssl x509 2>/dev/null) || {
+        echo "  本机 443: 无法读取证书，请单独检查 HTTPS 入口"
+        return 0
+    }
+    served=$(openssl x509 -noout -fingerprint -sha256 <<< "$leaf")
+    expiry=$(openssl x509 -noout -enddate <<< "$leaf")
+    echo "  本机 443 ($host) 到期时间: ${expiry#*=}"
+    if ! openssl x509 -noout -checkend 0 <<< "$leaf" >/dev/null; then
+        echo "  ❌ 本机 443 证书已过期"
+    fi
+    if [[ "$disk" == "$served" ]]; then
+        echo "  本机 443 与 acme.sh 证书一致"
+    else
+        echo "  ⚠️ 本机 443 与 acme.sh 证书不同，请核对站点、证书路径及服务重载"
+    fi
+}
+
 check_cert_status() {
 
     # 查找acme.sh安装目录
@@ -1639,12 +1682,13 @@ check_cert_status() {
                     fi
                 fi
                 
+                check_local_tls "$domain" "$item/fullchain.cer"
                 # 全局 cron 是总开关，域名配置文件决定该证书是否加入续期列表。
                 if [ -f "$item/$domain.conf.removed" ]; then
                     echo -e "  ⏸️  自动续期: ${LATTE}域名已暂停${NC}"
                     paused_count=$((paused_count + 1))
                 elif [ -f "$item/$domain.conf" ] && [ "$auto_renew_enabled" -eq 1 ]; then
-                    echo -e "  🔄 自动续期: ${MATCHA}启用${NC}"
+                    echo -e "  🔄 自动续期: ${MATCHA}任务已配置${NC}"
                     renew_count=$((renew_count + 1))
                 elif [ -f "$item/$domain.conf" ]; then
                     echo -e "  ⏸️  自动续期: ${LATTE}全局任务已关闭${NC}"
@@ -1670,9 +1714,9 @@ check_cert_status() {
         else
             echo -e "  全局续期任务: ${LATTE}未安装${NC}"
         fi
-        echo -e "  实际自动续期: ${MATCHA}$renew_count${NC}"
+        echo -e "  已配置自动续期: ${MATCHA}$renew_count${NC}"
         echo -e "  域名级暂停: ${LATTE}$paused_count${NC}"
-        echo -e "  当前未续期: ${LATTE}$((cert_count - renew_count))${NC}"
+        echo -e "  未配置或已暂停: ${LATTE}$((cert_count - renew_count))${NC}"
         if [ $expiring_count -gt 0 ]; then
             echo -e "  即将过期: ${ESPRESSO}$expiring_count${NC}"
         fi
