@@ -1,6 +1,6 @@
 # CertCafe 🏷️ - Your SSL Certificate Café
 
-![CertCafe Logo](https://img.shields.io/badge/CertCafe-v1.1.0-brown?style=for-the-badge&logo=coffeescript&logoColor=white)
+![CertCafe Logo](https://img.shields.io/badge/CertCafe-v1.1.1-brown?style=for-the-badge&logo=coffeescript&logoColor=white)
 
 **简体中文** | [English](README_EN.md)
 
@@ -84,7 +84,7 @@ CertCafe 是一个优雅而强大的SSL证书管理工具，基于 acme.sh 构�
 curl -fsSL -o certcafe.sh https://raw.githubusercontent.com/Edward7x/certcafe/main/certcafe.sh
 
 # Gitee（国内网络推荐）
-# curl -fsSL -o certcafe.sh https://gitee.com/edward7x/certcafe/raw/master/certcafe.sh
+# curl -fsSL -o certcafe.sh https://gitee.com/edward7x/certcafe/raw/main/certcafe.sh
 
 # 赋予执行权限
 chmod +x certcafe.sh
